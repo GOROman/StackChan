@@ -180,17 +180,21 @@ public:
     {
         ESP_LOGI(TAG, "AW9523: enable P1_2 touch IRQ wake source");
 
-        // Make sure P1_2 stays in GPIO mode (not LED).
-        // LEDMODE register: 1 = GPIO mode, 0 = LED mode.
-        WriteReg(0x13, 0b11111111);
+        // Read-modify-write: only flip bit 2 of each P1 register so the rest
+        // of the port keeps whatever the constructor / other code put there.
 
-        // CONFIG_P1: 1 = input. Preserve other bits, force P1_2 = 1.
-        // Existing init writes 0b00001100 -> P1_2 already configured as input.
-        WriteReg(0x05, 0b00001100);
+        // LEDMODE_P1: bit2 = 1 -> P1_2 in GPIO mode (not LED).
+        uint8_t ledmode_p1 = ReadReg(0x13);
+        WriteReg(0x13, ledmode_p1 | (1u << 2));
 
-        // INT_PORT1: 0 = interrupt enabled, 1 = masked.
-        // Enable interrupt on P1_2 only; mask the rest to avoid spurious wake.
-        WriteReg(0x07, 0b11111011);
+        // CONFIG_P1: bit2 = 1 -> P1_2 is input.
+        uint8_t cfg_p1 = ReadReg(0x05);
+        WriteReg(0x05, cfg_p1 | (1u << 2));
+
+        // INT_PORT1: bit2 = 0 -> interrupt enabled on P1_2 (0 = enable, 1 = mask).
+        // Leave the mask bits for other P1 lines unchanged.
+        uint8_t int_p1 = ReadReg(0x07);
+        WriteReg(0x07, int_p1 & ~(1u << 2));
     }
 
     /**
