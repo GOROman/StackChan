@@ -19,6 +19,7 @@
 // #include "esp32_camera.h"
 #include "stackchan_camera.h"
 #include "hal_bridge.h"
+#include "../wake_manager.h"
 
 #define TAG "M5Stack-StackChan-Board"
 
@@ -161,6 +162,52 @@ public:
         WriteReg(0x03, 0b10000011);
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+
+    /**
+     * @brief Configure P1_2 as input with interrupt enabled.
+     *
+     * P1_2 is the AW9523B pin tied (via INTN) to ESP32-S3 GPIO21, which is
+     * the wake source we want for Si12T head touch.  We unmask P1_2 in the
+     * INT_PORT1 mask register so a low-level on P1_2 (active-low INT from
+     * Si12T) propagates to AW9523's INTN -> GPIO21.
+     *
+     * Touched registers:
+     *   0x05 CONFIG_P1   bit2 = 1 -> P1_2 is input (default already 1, kept)
+     *   0x07 INT_PORT1   bit2 = 0 -> interrupt for P1_2 enabled (0 = enable)
+     *   0x13 LEDMODE_P1  bit2 = 1 -> P1_2 is GPIO mode (not LED)
+     */
+    void EnableTouchIrqWakeSource()
+    {
+        ESP_LOGI(TAG, "AW9523: enable P1_2 touch IRQ wake source");
+
+        // Read-modify-write: only flip bit 2 of each P1 register so the rest
+        // of the port keeps whatever the constructor / other code put there.
+
+        // LEDMODE_P1: bit2 = 1 -> P1_2 in GPIO mode (not LED).
+        uint8_t ledmode_p1 = ReadReg(0x13);
+        WriteReg(0x13, ledmode_p1 | (1u << 2));
+
+        // CONFIG_P1: bit2 = 1 -> P1_2 is input.
+        uint8_t cfg_p1 = ReadReg(0x05);
+        WriteReg(0x05, cfg_p1 | (1u << 2));
+
+        // INT_PORT1: bit2 = 0 -> interrupt enabled on P1_2 (0 = enable, 1 = mask).
+        // Leave the mask bits for other P1 lines unchanged.
+        uint8_t int_p1 = ReadReg(0x07);
+        WriteReg(0x07, int_p1 & ~(1u << 2));
+    }
+
+    /**
+     * @brief Read the AW9523 input port 1 to find which line caused the
+     *        interrupt. The chip auto-clears the latched INT on reading the
+     *        input registers (0x00/0x01).
+     *
+     * @return uint8_t Raw input value of port 1.
+     */
+    uint8_t ReadInputPort1()
+    {
+        return ReadReg(0x01);
+    }
 };
 
 class Ft6336 : public I2cDevice {
@@ -223,7 +270,31 @@ private:
             GetDisplay()->SetPowerSaveMode(false);
             GetBacklight()->RestoreBrightness();
         });
-        power_save_timer_->OnShutdownRequest([this]() { pmic_->PowerOff(); });
+        power_save_timer_->OnShutdownRequest([this]() {
+            // Try to deep-sleep first so a head touch can wake us back up.
+            // pmic_->PowerOff() is intentionally NOT called here; wake_manager
+            // owns the error fallback path (see wake_manager_enter_deep_sleep).
+            ESP_LOGW(TAG, "PowerSaveTimer shutdown -> deep sleep on Si12T touch");
+
+            // Quiesce the AW88298 amplifier (and ES7210 mic input) so we don't
+            // leave them powered while the host is asleep. These are the same
+            // helpers used during normal audio output toggling.
+            auto* codec = GetAudioCodec();
+            if (codec) {
+                codec->EnableOutput(false);
+                codec->EnableInput(false);
+            }
+
+            // Camera: stop streaming if active. The DVP/sensor is fed by the
+            // PMIC rail and will be effectively off once the SoC is in deep
+            // sleep, but explicitly nudging the driver here mirrors the
+            // intent of a clean shutdown path.
+            // (StackChanCamera does not expose a public Close()/Stop() yet;
+            // tracked as a follow-up.)
+
+            GetBacklight()->SetBrightness(0);
+            wake_manager_enter_deep_sleep();
+        });
         power_save_timer_->SetEnabled(true);
     }
 
@@ -279,6 +350,26 @@ private:
         ESP_LOGI(TAG, "Init AW9523");
         aw9523_ = new Aw9523(i2c_bus_, 0x58);
         vTaskDelay(pdMS_TO_TICKS(50));
+
+        // Arm the Si12T head-touch IRQ as a wake source. P1_2 -> INTN ->
+        // GPIO21 (ext0 wake). This only configures the I/O expander; the
+        // actual deep-sleep entry happens via wake_manager later.
+        aw9523_->EnableTouchIrqWakeSource();
+
+        // Snapshot the wake reason now so subsequent input-register reads
+        // (which auto-clear the AW9523 latch) don't lose the info.
+        wake_reason_t reason = wake_manager_check_boot_reason();
+
+        // Touch_IRQ shares AW9523 P1 with FT6336U, so EXT0 alone is not
+        // enough to attribute the wake to Si12T. Read P1 once and let
+        // wake_manager refine the cached reason. NOTE: this read clears
+        // the AW9523 latch, so it must happen exactly once and only after
+        // the cause has been cached above.
+        if (reason == WAKE_REASON_OTHER_EXT0) {
+            uint8_t p1 = aw9523_->ReadInputPort1();
+            reason     = wake_manager_resolve_ext0_source(p1);
+        }
+        ESP_LOGI(TAG, "Boot wake reason = %d", (int)reason);
     }
 
     void PollTouchpad()
