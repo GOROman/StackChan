@@ -161,7 +161,13 @@ void Hal::head_touch_init()
     // Configure CTRL1/CTRL2 so the INT line is held while a finger is on the
     // sensor and the chip keeps sensing while the host MCU is in deep sleep.
     // Required for ext0 wake-from-sleep via AW9523 P1_2 -> GPIO21.
-    si12t_enable_irq_level_active(si12t);
+    esp_err_t irq_err = si12t_enable_irq_level_active(si12t);
+    if (irq_err != ESP_OK) {
+        // Polling task below still works for foreground gestures, but deep
+        // sleep wake via Si12T IRQ will not be armed for this boot.
+        mclog::tagWarn(_tag, "si12t_enable_irq_level_active failed (0x{:x}); deep-sleep wake disabled",
+                       (unsigned)irq_err);
+    }
 
     xTaskCreateWithCaps(_head_touch_update_task, "headtouch", 1024 * 6, si12t, 5, NULL, MALLOC_CAP_SPIRAM);
 }
