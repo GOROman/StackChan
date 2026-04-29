@@ -355,6 +355,16 @@ private:
         // Snapshot the wake reason now so subsequent input-register reads
         // (which auto-clear the AW9523 latch) don't lose the info.
         wake_reason_t reason = wake_manager_check_boot_reason();
+
+        // Touch_IRQ shares AW9523 P1 with FT6336U, so EXT0 alone is not
+        // enough to attribute the wake to Si12T. Read P1 once and let
+        // wake_manager refine the cached reason. NOTE: this read clears
+        // the AW9523 latch, so it must happen exactly once and only after
+        // the cause has been cached above.
+        if (reason == WAKE_REASON_OTHER_EXT0) {
+            uint8_t p1 = aw9523_->ReadInputPort1();
+            reason     = wake_manager_resolve_ext0_source(p1);
+        }
         ESP_LOGI(TAG, "Boot wake reason = %d", (int)reason);
     }
 

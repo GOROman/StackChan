@@ -40,6 +40,20 @@ typedef enum {
 wake_reason_t wake_manager_check_boot_reason(void);
 
 /**
+ * @brief Refine the cached EXT0 wake reason using a snapshot of AW9523
+ *        input port 1. P1_2 asserted (low) -> Si12T head touch. Otherwise
+ *        the wake came from some other AW9523 line (FT6336U etc.) and we
+ *        leave it as WAKE_REASON_OTHER_EXT0.
+ *
+ * Should be called once after Aw9523 init completes, before any other code
+ * reads input port 1 (the AW9523 auto-clears the latch on read).
+ *
+ * @param aw9523_input_port1 Raw value of AW9523 register 0x01 (input P1).
+ * @return wake_reason_t The (possibly updated) cached reason.
+ */
+wake_reason_t wake_manager_resolve_ext0_source(uint8_t aw9523_input_port1);
+
+/**
  * @brief Enter ESP32-S3 deep sleep with ext0 wakeup armed on GPIO21 (low).
  *
  * Caller is expected to have already:

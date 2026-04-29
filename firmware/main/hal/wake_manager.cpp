@@ -28,11 +28,13 @@ extern "C" wake_reason_t wake_manager_check_boot_reason(void)
 
     switch (cause) {
         case ESP_SLEEP_WAKEUP_EXT0:
-            // Source comes from AW9523 INTN. Concrete line identification
-            // (P1_2 = Si12T vs. others = FT6336U etc.) is left to the caller
-            // who has access to the AW9523 driver (we keep this module free
-            // of board-specific I2C dependencies for build-time minimality).
-            s_cached_wake_reason = WAKE_REASON_HEAD_TOUCH_SI12T;
+            // Source comes from AW9523 INTN, but multiple lines share that
+            // INTN net (P1_2 = Si12T head touch, plus FT6336U etc.). We can't
+            // tell which one fired without reading AW9523 P1, and I2C may not
+            // yet be initialised at this point. Default to OTHER_EXT0 and let
+            // the board init call wake_manager_resolve_ext0_source() once the
+            // AW9523 driver is up.
+            s_cached_wake_reason = WAKE_REASON_OTHER_EXT0;
             break;
         case ESP_SLEEP_WAKEUP_UNDEFINED:
         case ESP_SLEEP_WAKEUP_ALL:
@@ -44,6 +46,29 @@ extern "C" wake_reason_t wake_manager_check_boot_reason(void)
     }
 
     s_cached_valid = true;
+    return s_cached_wake_reason;
+}
+
+extern "C" wake_reason_t wake_manager_resolve_ext0_source(uint8_t aw9523_input_port1)
+{
+    // Only refine an EXT0 result; ignore other wake causes.
+    if (s_cached_wake_reason != WAKE_REASON_OTHER_EXT0 &&
+        s_cached_wake_reason != WAKE_REASON_HEAD_TOUCH_SI12T &&
+        s_cached_wake_reason != WAKE_REASON_FT6336_OR_OTHER) {
+        return s_cached_wake_reason;
+    }
+
+    // AW9523 P1_2 is held low (active-low INT) by Si12T while a touch is held.
+    // If P1_2 reads 0, we attribute the wake to Si12T; otherwise it was some
+    // other line on P1 (e.g. FT6336U) and we keep OTHER_EXT0.
+    bool p1_2_asserted = ((aw9523_input_port1 & (1u << 2)) == 0);
+    if (p1_2_asserted) {
+        s_cached_wake_reason = WAKE_REASON_HEAD_TOUCH_SI12T;
+    } else {
+        s_cached_wake_reason = WAKE_REASON_OTHER_EXT0;
+    }
+    ESP_LOGI(TAG, "Resolved EXT0 source: P1=0x%02x -> reason=%d",
+             (unsigned)aw9523_input_port1, (int)s_cached_wake_reason);
     return s_cached_wake_reason;
 }
 
