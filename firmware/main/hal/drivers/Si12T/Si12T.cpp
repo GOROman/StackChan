@@ -297,7 +297,7 @@ esp_err_t si12t_enable_irq_level_active(si12t_handle_t handle)
         return ESP_ERR_INVALID_ARG;
     }
 
-    esp_err_t ret = ESP_OK;
+    esp_err_t ret  = ESP_OK;
     uint8_t verify = 0;
 
     // CTRL1 = 0x22:
@@ -306,7 +306,10 @@ esp_err_t si12t_enable_irq_level_active(si12t_handle_t handle)
     //   - INT condition: assert on Mid/High output (i.e. while touched)
     //   - Response 4 (2+2): keeps INT asserted as long as the channel reports
     //     a touch -> behaves as level-active for ext0 wake.
-    ret |= si12t_i2c_write_reg(handle, SI12T_CTRL1_ADDR, 0x22);
+    ret = si12t_i2c_write_reg(handle, SI12T_CTRL1_ADDR, 0x22);
+    if (ret != ESP_OK) {
+        return ret;
+    }
 
     // CTRL2 = 0x03:
     //   - bit0 = 1: keep sensing enabled
@@ -315,12 +318,31 @@ esp_err_t si12t_enable_irq_level_active(si12t_handle_t handle)
     //               continue detecting touches while ESP32-S3 deep-sleeps)
     //   - bit3 = 0: S/W reset disable
     //   The combination keeps the IRQ line live across host deep sleep.
-    ret |= si12t_i2c_write_reg(handle, SI12T_CTRL2_ADDR, 0x03);
+    ret = si12t_i2c_write_reg(handle, SI12T_CTRL2_ADDR, 0x03);
+    if (ret != ESP_OK) {
+        return ret;
+    }
 
-    si12t_i2c_read_reg(handle, SI12T_CTRL1_ADDR, &verify);
-    si12t_i2c_read_reg(handle, SI12T_CTRL2_ADDR, &verify);
+    // Verify that the host actually enforced level-active mode. If the chip
+    // returns a different value (e.g. NVM defaults overrode our write), bail
+    // out so callers don't assume IRQ-driven wake is armed.
+    ret = si12t_i2c_read_reg(handle, SI12T_CTRL1_ADDR, &verify);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    if (verify != 0x22) {
+        return ESP_FAIL;
+    }
 
-    return ret;
+    ret = si12t_i2c_read_reg(handle, SI12T_CTRL2_ADDR, &verify);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    if (verify != 0x03) {
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
 }
 
 void si12t_parse_touch_result(uint8_t touch_result)
