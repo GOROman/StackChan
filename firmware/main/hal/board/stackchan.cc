@@ -268,13 +268,28 @@ private:
         });
         power_save_timer_->OnShutdownRequest([this]() {
             // Try to deep-sleep first so a head touch can wake us back up.
-            // If something goes wrong inside enter_deep_sleep, fall back to
-            // a hard power-off via the PMIC.
+            // pmic_->PowerOff() is intentionally NOT called here; wake_manager
+            // owns the error fallback path (see wake_manager_enter_deep_sleep).
             ESP_LOGW(TAG, "PowerSaveTimer shutdown -> deep sleep on Si12T touch");
+
+            // Quiesce the AW88298 amplifier (and ES7210 mic input) so we don't
+            // leave them powered while the host is asleep. These are the same
+            // helpers used during normal audio output toggling.
+            auto* codec = GetAudioCodec();
+            if (codec) {
+                codec->EnableOutput(false);
+                codec->EnableInput(false);
+            }
+
+            // Camera: stop streaming if active. The DVP/sensor is fed by the
+            // PMIC rail and will be effectively off once the SoC is in deep
+            // sleep, but explicitly nudging the driver here mirrors the
+            // intent of a clean shutdown path.
+            // (StackChanCamera does not expose a public Close()/Stop() yet;
+            // tracked as a follow-up.)
+
             GetBacklight()->SetBrightness(0);
             wake_manager_enter_deep_sleep();
-            // Unreachable, but kept as a safety net.
-            pmic_->PowerOff();
         });
         power_save_timer_->SetEnabled(true);
     }
