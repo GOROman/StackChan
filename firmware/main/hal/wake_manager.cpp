@@ -8,7 +8,10 @@
 
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "driver/rtc_io.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char* TAG = "WakeManager";
 
@@ -81,7 +84,15 @@ extern "C" void wake_manager_enter_deep_sleep(void)
     // GPIO21 is an RTC IO on ESP32-S3, so ext0 is supported.
     esp_err_t err = esp_sleep_enable_ext0_wakeup(WAKE_MANAGER_AW9523_INT_GPIO, 0);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_sleep_enable_ext0_wakeup failed: 0x%x", err);
+        // Entering deep sleep without a wake source would brick the device
+        // until a hard reset. Fall back to esp_restart() so the user gets a
+        // recoverable reboot instead of a silent dead-end.
+        ESP_LOGE(TAG, "esp_sleep_enable_ext0_wakeup failed: 0x%x; restarting instead of deep-sleeping",
+                 err);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_restart();
+        // unreachable
+        for (;;) {}
     }
 
     // Hold the GPIO so its pull config is preserved across deep sleep.
